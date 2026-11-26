@@ -1,0 +1,209 @@
+# ---------------------------------------------------------------------------
+# model.jl – lineær optimering (LP) af hele systemet for ét år, time for time.
+#
+# I stedet for regel-baseret dispatch + grid search (Scenarier.ipynb afsnit
+# 13-14) finder solveren SAMTIDIG den billigste størrelse af
+#   vind + sol, elektrolyse, batteri (energi og effekt hver for sig),
+#   biomasse-kraftvarme og syntese-anlæg (NH3, FT)
+# og den optimale drift i alle 8736 timer.
+#
+# Enheder i modellen: GW / GWh (pr. time er GW = GWh) og M€. Det holder tallene
+# pæne for solveren.
+# ---------------------------------------------------------------------------
+using JuMP, HiGHS
+
+crf(n, r) = r * (1 + r)^n / ((1 + r)^n - 1)   # annuitetsfaktor
+
+# --- Fælles antagelser (Scenarier.ipynb afsnit 1-4 og 12) ------------------
+const COMMON = (
+    eta_H2_NH3   = 0.797,     # H2 -> e-ammoniak
+    eta_H2_jet   = 0.45,      # H2 -> e-kerosen
+    jet_share_FT = 0.60,      # kerosen = 60 % af FT-væskerne
+    biomass_PJ   = 150.0,     # max biomasse pr. år, 1:1 leveret energi
+    price_el     = 30.0,      # €/MWh for al produceret vind + sol (inkl. curtailment)
+    r            = 0.04,      # diskonteringsrente
+    NH3 = (capex = 1.3e6, fom = 39000, life = 30),                   # pr. MW NH3
+    FT  = (capex = 1.6e6, fom_mwh = 12.7, vom = 4.2, life = 25),     # pr. MW væsker
+    CHP = (capex = 0.95e6, life = 25),                               # pr. MW
+    CO2_bio_Mt_per_PJ = 12 / 150, capture_rate = 0.90,
+)
+
+# --- Scenarier --------------------------------------------------------------
+const SCENARIOS = Dict(
+    "A" => (name = "A: AEL + Li-ion",
+            ely  = (tech = "AEL",  eta = 0.660, capex = 0.55e6, fom = 27500, life = 25),
+            bat  = (tech = "Li-ion", eta = 0.85, e = 0.10e6, p = 0.09e6,
+                    fom_frac = 0.025, life = 20)),
+    "B" => (name = "B: SOEC + Na-ion",
+            ely  = (tech = "SOEC", eta = 0.873, capex = 0.60e6, fom = 18000, life = 20),
+            bat  = (tech = "Na-ion", eta = 0.90, e = 0.10e6 * 229 / 200, p = 0.09e6,
+                    fom_frac = 0.025, life = 20)),
+)
+
+"""
+    build_model(data, sc; battery_duration_h = nothing, ws_factor = nothing)
+
+Bygger LP'en. `battery_duration_h = 4.0` låser batteriets effekt til energi/4 h
+(som i notebooken); `nothing` lader solveren vælge effekt og energi frit.
+`ws_factor` kan låse vind + sol til en faktor × årligt forbrug (til sammenligning
+med notebooken); `nothing` = vind + sol optimeres frit.
+"""
+function build_model(data, sc; battery_duration_h = nothing, ws_factor = nothing)
+    c   = COMMON
+    T   = data.T
+    D   = data.base_MWh ./ 1e3                 # GW
+    p   = data.ws_profile                      # summerer til 1
+    GWh = PJ_TO_MWH / 1e3                      # GWh pr. PJ
+
+    s_bat = sqrt(sc.bat.eta)                   # tab delt ligeligt op/afladning
+    # Annuiserede omkostninger pr. enhed [M€/år pr. GW eller GWh]
+    # Input er i €/MW og €/MWh:  1 €/MW = 1000 €/GW = 1e-3 M€/GW  -> divider med 1e3
+    k_ely = (sc.ely.capex * crf(sc.ely.life, c.r) + sc.ely.fom) / 1e3
+    k_NH3 = (c.NH3.capex * crf(c.NH3.life, c.r) + c.NH3.fom) / 1e3
+    k_FT  =  c.FT.capex  * crf(c.FT.life, c.r) / 1e3
+    k_E   =  sc.bat.e * (crf(sc.bat.life, c.r) + sc.bat.fom_frac) / 1e3
+    k_P   =  sc.bat.p * (crf(sc.bat.life, c.r) + sc.bat.fom_frac) / 1e3
+    k_CHP =  c.CHP.capex * crf(c.CHP.life, c.r) / 1e3
+    k_WS  =  c.price_el / 1e3                                            # 30 €/MWh = 0.03 M€/GWh
+    # FT drift er proportional med den faste væskemængde -> konstant
+    FT_liquids_GWh = DEMAND_PJ.aviation / c.jet_share_FT * GWh
+    FT_opex = FT_liquids_GWh * (c.FT.fom_mwh + c.FT.vom) / 1e3           # M€/år
+
+    m = Model(HiGHS.Optimizer)
+    set_silent(m)
+
+    # --- Kapaciteter (beslutningsvariable) ---
+    @variable(m, WS    >= 0)    # årlig vind + sol produktion [GWh/år]
+    @variable(m, P_ely >= 0)    # elektrolyse [GW el ind]
+    @variable(m, E_bat >= 0)    # batteri energi [GWh]
+    @variable(m, P_bat >= 0)    # batteri effekt [GW]
+    @variable(m, P_chp >= 0)    # biomasse-kraftvarme [GW leveret]
+    @variable(m, C_NH3 >= 0)    # ammoniak-syntese [GW NH3]
+    @variable(m, C_FT  >= 0)    # FT-syntese [GW væsker]
+
+    # --- Drift pr. time [GW] ---
+    @variables(m, begin
+        ely[1:T] >= 0       # el til elektrolyse
+        ch[1:T]  >= 0       # opladning
+        dis[1:T] >= 0       # afladning
+        soc[1:T] >= 0       # batteriets ladetilstand [GWh]
+        bio[1:T] >= 0       # biomasse leveret
+        cur[1:T] >= 0       # curtailment
+        h2n[1:T] >= 0       # H2 til ammoniak
+        h2f[1:T] >= 0       # H2 til FT
+    end)
+
+    if ws_factor !== nothing
+        total_demand = sum(D) + (DEMAND_PJ.shipping / c.eta_H2_NH3 +
+                                 DEMAND_PJ.aviation / c.eta_H2_jet) / sc.ely.eta * GWh
+        @constraint(m, WS == ws_factor * total_demand)
+    end
+
+    # 1) Elbalance hver time: udbud = forbrug
+    @constraint(m, balance[t = 1:T],
+        WS * p[t] + dis[t] + bio[t] == D[t] + ely[t] + ch[t] + cur[t])
+
+    # 2) Elektrolyse og syntese (ingen H2-lager: syntesen følger elektrolysen)
+    @constraint(m, [t = 1:T], ely[t] <= P_ely)
+    @constraint(m, [t = 1:T], sc.ely.eta * ely[t] == h2n[t] + h2f[t])
+    @constraint(m, [t = 1:T], c.eta_H2_NH3 * h2n[t] <= C_NH3)
+    @constraint(m, [t = 1:T], c.eta_H2_jet / c.jet_share_FT * h2f[t] <= C_FT)
+    # Brændstof lagres i tanke -> kun årsmålet skal nås
+    @constraint(m, sum(c.eta_H2_NH3 * h2n[t] for t in 1:T) >= DEMAND_PJ.shipping * GWh)
+    @constraint(m, sum(c.eta_H2_jet * h2f[t] for t in 1:T) >= DEMAND_PJ.aviation * GWh)
+
+    # 3) Batteri (cyklisk: året slutter med samme SOC som det starter)
+    @constraint(m, [t = 1:T],
+        soc[t] == soc[t == 1 ? T : t - 1] + s_bat * ch[t] - dis[t] / s_bat)
+    @constraint(m, [t = 1:T], soc[t] <= E_bat)
+    @constraint(m, [t = 1:T], ch[t]  <= P_bat)
+    @constraint(m, [t = 1:T], dis[t] <= P_bat)
+    if battery_duration_h !== nothing
+        @constraint(m, P_bat == E_bat / battery_duration_h)
+    end
+
+    # 4) Biomasse: begrænset kapacitet og årlig mængde
+    @constraint(m, [t = 1:T], bio[t] <= P_chp)
+    @constraint(m, sum(bio) <= c.biomass_PJ * GWh)
+
+    # --- Objekt: samlede årlige omkostninger [M€/år] ---
+    @expression(m, cost_WS,  k_WS * WS)
+    @expression(m, cost_ely, k_ely * P_ely)
+    @expression(m, cost_NH3, k_NH3 * C_NH3)
+    @expression(m, cost_FT,  k_FT * C_FT + FT_opex)
+    @expression(m, cost_bat, k_E * E_bat + k_P * P_bat)
+    @expression(m, cost_CHP, k_CHP * P_chp)
+    @objective(m, Min, cost_WS + cost_ely + cost_NH3 + cost_FT + cost_bat + cost_CHP)
+
+    return m
+end
+
+"""Løser modellen og samler resultaterne."""
+function solve_model!(m, data, sc)
+    optimize!(m)
+    is_solved_and_feasible(m) || error("Ingen optimal løsning: $(termination_status(m))")
+
+    v(x) = value.(x)
+    GWh = PJ_TO_MWH / 1e3
+    T   = data.T
+    c   = COMMON
+    ely = v(m[:ely]); bio = v(m[:bio])
+    P_ely = value(m[:P_ely]); E_bat = value(m[:E_bat]); P_bat = value(m[:P_bat])
+    WS = value(m[:WS])
+
+    costs = Dict(
+        "Vind + sol"         => value(m[:cost_WS]),
+        "Elektrolyse ($(sc.ely.tech))" => value(m[:cost_ely]),
+        "Ammoniak-syntese"   => value(m[:cost_NH3]),
+        "FT-syntese"         => value(m[:cost_FT]),
+        "Batteri ($(sc.bat.tech))" => value(m[:cost_bat]),
+        "Biomasse-kraftvarme" => value(m[:cost_CHP]),
+    )
+    total = objective_value(m)                                         # M€/år
+    delivered_MWh = sum(data.base_MWh) +
+                    (DEMAND_PJ.shipping + DEMAND_PJ.aviation) * PJ_TO_MWH
+    bio_PJ = sum(bio) / GWh
+
+    summary = [
+        "LCOE [€/MWh]"                    => total * 1e6 / delivered_MWh,
+        "Samlet omkostning [mia. €/år]"   => total / 1e3,
+        "Vind + sol [PJ]"                 => WS / GWh,
+        "Vind + sol faktor ift. 2025"     => WS * 1e3 / data.ws_2025_MWh,
+        "Elektrolyse [GW el]"             => P_ely,
+        "Elektrolyse kapacitetsfaktor"    => P_ely > 0 ? sum(ely) / (P_ely * T) : 0.0,
+        "Batteri energi [GWh]"            => E_bat,
+        "Batteri effekt [GW]"             => P_bat,
+        "Batteri varighed [h]"            => P_bat > 1e-6 ? E_bat / P_bat : 0.0,
+        "Batteri tab [PJ]"                => (sum(v(m[:ch])) - sum(v(m[:dis]))) / GWh,
+        "Biomasse-kraftvarme [GW]"        => value(m[:P_chp]),
+        "Biomasse brugt [PJ]"             => bio_PJ,
+        "Timer med biomasse"              => count(>(1e-6), bio),
+        "NH3-syntese [GW]"                => value(m[:C_NH3]),
+        "FT-syntese [GW væsker]"          => value(m[:C_FT]),
+        "Curtailed [PJ]"                  => sum(v(m[:cur])) / GWh,
+        "CO2 fanget [Mt]"                 => bio_PJ * c.CO2_bio_Mt_per_PJ * c.capture_rate,
+    ]
+    hourly = DataFrame(
+        HourUTC = data.time,
+        wind_solar_GW = WS .* data.ws_profile,
+        fixed_demand_GW = data.base_MWh ./ 1e3,
+        electrolyser_GW = ely,
+        battery_charge_GW = v(m[:ch]),
+        battery_discharge_GW = v(m[:dis]),
+        battery_soc_GWh = v(m[:soc]),
+        biomass_GW = bio,
+        curtailed_GW = v(m[:cur]),
+    )
+    return (summary = summary, costs = costs, hourly = hourly)
+end
+
+function print_results(sc, res)
+    println("\n=== Scenarie $(sc.name) – billigste system ===")
+    for (k, x) in res.summary
+        println(rpad(k, 34), x isa Integer ? x : round(x, digits = 2))
+    end
+    println("\nÅrlige omkostninger [mia. €/år]:")
+    for (k, x) in sort(collect(res.costs), by = last, rev = true)
+        println("  ", rpad(k, 32), round(x / 1e3, digits = 2))
+    end
+end
