@@ -5,6 +5,8 @@ Vind + sol [PJ],817.2056257535716
 Vind + sol faktor ift. 2025,9.815693131143638
 Elektrolyse [GW el],15.98534676971988
 Elektrolyse kapacitetsfaktor,0.5239435509342372
+Elektrolyse min. last [%],-0.0
+Elektrolyse max rampe [%/h],80.77995720627486
 Batteri energi [GWh],16.455784602912956
 Batteri effekt [GW],4.06996610121891
 Batteri varighed [h],4.043223995891423
