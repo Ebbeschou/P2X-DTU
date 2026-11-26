@@ -46,15 +46,31 @@ const SCENARIOS = Dict(
     "D" => (name = "D: AEL + Na-ion",  ely = ELY.AEL,  bat = BAT.NaIon),
 )
 
-"""
-    build_model(data, sc; battery_duration_h = nothing, ws_factor = nothing)
+# Elektrolysens drift, når intet er angivet: helt fri (som de første kørsler)
+const ELY_OP_FREE = (standby = 0.0, min_load = 0.0, ramp = nothing, min_up_h = 1)
 
-Bygger LP'en. `battery_duration_h = 4.0` låser batteriets effekt til energi/4 h
-(som i notebooken); `nothing` lader solveren vælge effekt og energi frit.
-`ws_factor` kan låse vind + sol til en faktor × årligt forbrug (til sammenligning
-med notebooken); `nothing` = vind + sol optimeres frit.
 """
-function build_model(data, sc; battery_duration_h = nothing, ws_factor = nothing)
+    build_model(data, sc; battery_duration_h = nothing, ws_factor = nothing,
+                ely_op = ELY_OP_FREE)
+
+Bygger LP'en.
+* `battery_duration_h = 4.0` låser batteriets effekt til energi/4 h (som i
+  notebooken); `nothing` lader solveren vælge effekt og energi frit.
+* `ws_factor` kan låse vind + sol til en faktor × årligt forbrug (til
+  sammenligning med notebooken); `nothing` = vind + sol optimeres frit.
+* `ely_op` = elektrolysens driftsgrænser (se run.jl):
+    - `standby`  : strømforbrug i varm standby, andel af kapaciteten (0.05 = 5 %)
+    - `min_load` : mindste last for den del der PRODUCERER brint (0.15 = 15 %)
+    - `ramp`     : max ændring i last pr. time, andel af kapaciteten; `nothing` = fri
+    - `min_up_h` : minimum driftstid i timer, når en del er startet; 1 = ingen grænse
+
+Elektrolysen ses som en flåde af mange moduler. `P_on[t]` er den del af
+kapaciteten, der producerer brint i time t; resten (P_ely − P_on[t]) står i
+varm standby. Det holder modellen lineær (ingen 0/1-variable).
+"""
+function build_model(data, sc; battery_duration_h = nothing, ws_factor = nothing,
+                     ely_op = ELY_OP_FREE)
+    op = ely_op
     c   = COMMON
     T   = data.T
     D   = data.base_MWh ./ 1e3                 # GW
@@ -105,12 +121,43 @@ function build_model(data, sc; battery_duration_h = nothing, ws_factor = nothing
         @constraint(m, WS == ws_factor * total_demand)
     end
 
-    # 1) Elbalance hver time: udbud = forbrug
-    @constraint(m, balance[t = 1:T],
-        WS * p[t] + dis[t] + bio[t] == D[t] + ely[t] + ch[t] + cur[t])
+    prev(t) = t == 1 ? T : t - 1               # cyklisk: time 0 = sidste time
 
-    # 2) Elektrolyse og syntese (ingen H2-lager: syntesen følger elektrolysen)
-    @constraint(m, [t = 1:T], ely[t] <= P_ely)
+    # 2) Elektrolysens drift: producerer / varm standby
+    #    ely[t] = el der laver brint.  standby_el[t] = el til at holde resten varm.
+    use_states = op.standby > 0 || op.min_load > 0 || op.min_up_h > 1
+    if use_states
+        @variable(m, P_on[1:T] >= 0)           # kapacitet der producerer [GW]
+        @constraint(m, [t = 1:T], P_on[t] <= P_ely)
+        @constraint(m, [t = 1:T], ely[t] <= P_on[t])
+        # 2a) Minimumslast for den del der producerer
+        @constraint(m, [t = 1:T], ely[t] >= op.min_load * P_on[t])
+        # 2b) Varm standby: bruger strøm, laver ingen brint
+        @expression(m, standby_el[t = 1:T], op.standby * (P_ely - P_on[t]))
+        # 2c) Minimum driftstid: kapacitet startet inden for de sidste UT timer
+        #     skal stadig producere
+        if op.min_up_h > 1
+            @variable(m, su[1:T] >= 0)         # kapacitet der starter i time t [GW]
+            @constraint(m, [t = 1:T], su[t] >= P_on[t] - P_on[prev(t)])
+            @constraint(m, [t = 1:T],
+                P_on[t] >= sum(su[mod1(t - k, T)] for k in 0:op.min_up_h-1))
+        end
+    else
+        @constraint(m, [t = 1:T], ely[t] <= P_ely)
+        @expression(m, standby_el[t = 1:T], 0.0)
+    end
+    # 2d) Rampegrænse: max ændring i el til brint fra time t-1 til t
+    if op.ramp !== nothing
+        @constraint(m, [t = 1:T], ely[t] - ely[prev(t)] <=  op.ramp * P_ely)
+        @constraint(m, [t = 1:T], ely[prev(t)] - ely[t] <=  op.ramp * P_ely)
+    end
+
+    # 1) Elbalance hver time: udbud = forbrug (inkl. standby-strøm)
+    @constraint(m, balance[t = 1:T],
+        WS * p[t] + dis[t] + bio[t] ==
+        D[t] + ely[t] + standby_el[t] + ch[t] + cur[t])
+
+    # 3) Syntese (ingen H2-lager: syntesen følger elektrolysen)
     @constraint(m, [t = 1:T], sc.ely.eta * ely[t] == h2n[t] + h2f[t])
     @constraint(m, [t = 1:T], c.eta_H2_NH3 * h2n[t] <= C_NH3)
     @constraint(m, [t = 1:T], c.eta_H2_jet / c.jet_share_FT * h2f[t] <= C_FT)
@@ -118,7 +165,7 @@ function build_model(data, sc; battery_duration_h = nothing, ws_factor = nothing
     @constraint(m, sum(c.eta_H2_NH3 * h2n[t] for t in 1:T) >= DEMAND_PJ.shipping * GWh)
     @constraint(m, sum(c.eta_H2_jet * h2f[t] for t in 1:T) >= DEMAND_PJ.aviation * GWh)
 
-    # 3) Batteri (cyklisk: året slutter med samme SOC som det starter)
+    # 4) Batteri (cyklisk: året slutter med samme SOC som det starter)
     @constraint(m, [t = 1:T],
         soc[t] == soc[t == 1 ? T : t - 1] + s_bat * ch[t] - dis[t] / s_bat)
     @constraint(m, [t = 1:T], soc[t] <= E_bat)
@@ -128,7 +175,7 @@ function build_model(data, sc; battery_duration_h = nothing, ws_factor = nothing
         @constraint(m, P_bat == E_bat / battery_duration_h)
     end
 
-    # 4) Biomasse: begrænset kapacitet og årlig mængde
+    # 5) Biomasse: begrænset kapacitet og årlig mængde
     @constraint(m, [t = 1:T], bio[t] <= P_chp)
     @constraint(m, sum(bio) <= c.biomass_PJ * GWh)
 
@@ -156,6 +203,8 @@ function solve_model!(m, data, sc)
     ely = v(m[:ely]); bio = v(m[:bio])
     P_ely = value(m[:P_ely]); E_bat = value(m[:E_bat]); P_bat = value(m[:P_bat])
     WS = value(m[:WS])
+    sb   = value.(m[:standby_el])                        # GW standby-strøm
+    P_on = haskey(m, :P_on) ? v(m[:P_on]) : fill(P_ely, T)
 
     costs = Dict(
         "Vind + sol"         => value(m[:cost_WS]),
@@ -177,6 +226,11 @@ function solve_model!(m, data, sc)
         "Vind + sol faktor ift. 2025"     => WS * 1e3 / data.ws_2025_MWh,
         "Elektrolyse [GW el]"             => P_ely,
         "Elektrolyse kapacitetsfaktor"    => P_ely > 0 ? sum(ely) / (P_ely * T) : 0.0,
+        "Elektrolyse min. last [%]"       => P_ely > 0 ? max(0.0, 100 * minimum(ely) / P_ely) : 0.0,
+        "Elektrolyse max rampe [%/h]"     => P_ely > 0 ? 100 * maximum(abs.(diff(ely))) / P_ely : 0.0,
+        "Elektrolyse gns. andel i produktion [%]" => P_ely > 0 ? 100 * sum(P_on) / (P_ely * T) : 0.0,
+        "Timer helt i standby"            => count(<(1e-3), P_on),
+        "Standby-strøm [PJ]"              => sum(sb) / GWh,
         "Batteri energi [GWh]"            => E_bat,
         "Batteri effekt [GW]"             => P_bat,
         "Batteri varighed [h]"            => P_bat > 1e-6 ? E_bat / P_bat : 0.0,
@@ -194,6 +248,8 @@ function solve_model!(m, data, sc)
         wind_solar_GW = WS .* data.ws_profile,
         fixed_demand_GW = data.base_MWh ./ 1e3,
         electrolyser_GW = ely,
+        electrolyser_producing_capacity_GW = P_on,
+        electrolyser_standby_GW = sb,
         battery_charge_GW = v(m[:ch]),
         battery_discharge_GW = v(m[:dis]),
         battery_soc_GWh = v(m[:soc]),
