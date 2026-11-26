@@ -1,0 +1,11 @@
+Group,Process,Efficiency [%],Source / note
+Electrolysis,AEL (electricity → H₂),66.0,"Overall incl. AC/DC conversion; DTU, Renew. Sustain. Energy Rev. 2024"
+Electrolysis,SOEC (electricity → H₂),87.3,"With high-temperature waste heat (70.4 % without); Rizvandi et al., DTU 2022"
+Synthesis,H₂ → e-ammonia (shipping),79.7,"Haber–Bosch 86.9 %, incl. air separation and synthesis power; DEA Renewable Fuels"
+Synthesis,H₂ → FT liquids,75.0,Fischer–Tropsch synthesis efficiency; DEA Renewable Fuels
+Synthesis,H₂ → e-kerosene (aviation),45.0,75 % × 60 % kerosene share of FT liquids; DEA Renewable Fuels
+Synthesis,H₂ → FT by-products (to industry),30.0,"Remaining 40 % of FT liquids (gasoline, light products), used 1:1 in industry"
+Storage,"Li-ion battery (round trip, AC–AC)",85.0,NREL 2024
+Storage,"Na-ion battery (round trip, AC–AC)",90.0,"Group report, section 3.3.6"
+Biomass,Biomass → electricity + heat,100.0,Counted 1:1 as delivered energy (group assumption)
+Biomass,CO₂ capture rate,90.0,Capture at CHP plants; 1 t biomass ≈ 1 t CO₂
