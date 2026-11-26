@@ -29,15 +29,21 @@ const COMMON = (
 )
 
 # --- Scenarier --------------------------------------------------------------
+const ELY = (
+    AEL  = (tech = "AEL",  eta = 0.660, capex = 0.55e6, fom = 27500, life = 25),
+    SOEC = (tech = "SOEC", eta = 0.873, capex = 0.60e6, fom = 18000, life = 20),
+)
+const BAT = (
+    LiIon = (tech = "Li-ion", eta = 0.85, e = 0.10e6, p = 0.09e6, fom_frac = 0.025, life = 20),
+    NaIon = (tech = "Na-ion", eta = 0.90, e = 0.10e6 * 229 / 200, p = 0.09e6,
+             fom_frac = 0.025, life = 20),
+)
 const SCENARIOS = Dict(
-    "A" => (name = "A: AEL + Li-ion",
-            ely  = (tech = "AEL",  eta = 0.660, capex = 0.55e6, fom = 27500, life = 25),
-            bat  = (tech = "Li-ion", eta = 0.85, e = 0.10e6, p = 0.09e6,
-                    fom_frac = 0.025, life = 20)),
-    "B" => (name = "B: SOEC + Na-ion",
-            ely  = (tech = "SOEC", eta = 0.873, capex = 0.60e6, fom = 18000, life = 20),
-            bat  = (tech = "Na-ion", eta = 0.90, e = 0.10e6 * 229 / 200, p = 0.09e6,
-                    fom_frac = 0.025, life = 20)),
+    "A" => (name = "A: AEL + Li-ion",  ely = ELY.AEL,  bat = BAT.LiIon),
+    "B" => (name = "B: SOEC + Na-ion", ely = ELY.SOEC, bat = BAT.NaIon),
+    # Krydskombinationer
+    "C" => (name = "C: SOEC + Li-ion", ely = ELY.SOEC, bat = BAT.LiIon),
+    "D" => (name = "D: AEL + Na-ion",  ely = ELY.AEL,  bat = BAT.NaIon),
 )
 
 """

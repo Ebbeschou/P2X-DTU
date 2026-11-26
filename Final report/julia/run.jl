@@ -4,6 +4,7 @@
 #   julia --project=. run.jl          # scenarie A (AEL + Li-ion)
 #   julia --project=. run.jl B        # scenarie B (SOEC + Na-ion)
 #   julia --project=. run.jl A B      # begge
+#   julia --project=. run.jl C D      # krydskombinationer (SOEC + Li-ion, AEL + Na-ion)
 #
 # Første gang: julia --project=. -e "using Pkg; Pkg.instantiate()"
 # ---------------------------------------------------------------------------
