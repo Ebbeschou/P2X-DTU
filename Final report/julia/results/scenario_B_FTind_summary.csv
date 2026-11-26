@@ -1,0 +1,18 @@
+key,value
+LCOE [€/MWh],45.39298792564252
+Samlet omkostning [mia. €/år],9.204689218255288
+Vind + sol [PJ],716.6656922803795
+Vind + sol faktor ift. 2025,8.608078911052552
+Elektrolyse [GW el],11.718637944019996
+Elektrolyse kapacitetsfaktor,0.5403300438553639
+Batteri energi [GWh],13.42342863124342
+Batteri effekt [GW],3.5812611637079605
+Batteri varighed [h],3.748240638598133
+Batteri tab [PJ],0.7280341325217442
+Biomasse-kraftvarme [GW],18.3389531024716
+Biomasse brugt [PJ],149.99999999999818
+Timer med biomasse,4468.0
+NH3-syntese [GW],1.6079102706397013
+FT-syntese [GW væsker],6.159688227749504
+Curtailed [PJ],70.13425800391207
+CO2 fanget [Mt],10.79999999999987

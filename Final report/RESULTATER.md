@@ -60,6 +60,31 @@ Alle fire bruger hele biomassen på 150 PJ og fanger 10,8 Mt CO₂. e-kerosen sk
 
 ![Figur 4](Figuer/Figure8_julia_year_overview_4_scenarios.png)
 
+### Figur 5 – Sankey-diagram, scenarie C (SOEC + Li-ion, lavest LCOE)
+**Fil:** `Final report/Figuer/Figure9_sankey_scenario_C.png` (interaktiv udgave: `Figure9_sankey_scenario_C.html`) · **Laves i:** `Scenarier_med_Julia.ipynb`, afsnit 17
+
+![Figur 5](Figuer/Figure9_sankey_scenario_C.png)
+
+*Forslag til figurtekst:* Annual energy flows (PJ/year) in scenario C (SOEC + Li-ion), the lowest-cost system (47.5 €/MWh). Wind 621 PJ and solar 134 PJ (of which 74 PJ curtailed) and 150 PJ biomass supply 829 PJ; 199 PJ goes to SOEC electrolysis, giving 174 PJ hydrogen, 50 PJ e-ammonia (shipping) and 50 PJ e-kerosene (aviation); "Other FT fuels" are the non-kerosene Fischer–Tropsch products. Conversion losses total 67 PJ.
+
+### Figur 6 – løsning C: de andre FT-brændstoffer bruges i industrien
+FT-anlægget laver 83 PJ væske, men kun 50 PJ er kerosen. De resterende 33 PJ (benzin og lette produkter) blev før ikke brugt. I løsning C går de til industrien som råvare eller brændsel og erstatter 33 PJ af industriens elforbrug.
+
+**Resultat: LCOE falder ca. 2,2 €/MWh i alle fire scenarier.** Scenarie C ender på **45,3 €/MWh** (før 47,5). Der skal bruges ca. 37 PJ mindre vind + sol.
+
+**Filer:** `Final report/Figuer/Figure10_LCOE_FT_to_industry.png` (LCOE før/efter) og `Figure11_sankey_scenario_C_FT_to_industry.png` (Sankey) · **Laves i:** `Scenarier_med_Julia.ipynb`, afsnit 18
+
+![Figur 6](Figuer/Figure10_LCOE_FT_to_industry.png)
+
+![Figur 6b](Figuer/Figure11_sankey_scenario_C_FT_to_industry.png)
+
+| | A | B | C | D |
+|---|---|---|---|---|
+| LCOE før [€/MWh] | 51,2 | 47,6 | 47,5 | 51,3 |
+| **LCOE med FT → industri [€/MWh]** | **49,1** | **45,4** | **45,3** | **49,1** |
+
+*Antagelse, der skal stå i rapporten:* benzin og lette FT-produkter kan bruges i industrien, fx i kemiindustrien, 1:1 i stedet for el.
+
 ### Til bilag
 | Fil | Viser |
 |---|---|
@@ -88,6 +113,6 @@ Alle fire bruger hele biomassen på 150 PJ og fanger 10,8 Mt CO₂. e-kerosen sk
 5. Danmark er isoleret, og CO₂-fangstanlæg, tanke og elnet er ikke med i omkostningerne.
 
 ## Mangler stadig
-- Sankey-diagrammer (krævet i guidelines).
+- Sankey-diagram for de andre scenarier (C er lavet, se Figur 5).
 - Sammenligning med importeret metanol fra Brasilien.
 - Erklæring om AI-brug.

@@ -47,17 +47,19 @@ const SCENARIOS = Dict(
 )
 
 """
-    build_model(data, sc; battery_duration_h = nothing, ws_factor = nothing)
+    build_model(data, sc; battery_duration_h = nothing, ws_factor = nothing,
+                ft_byproducts_to_industry = false)
 
 Bygger LP'en. `battery_duration_h = 4.0` låser batteriets effekt til energi/4 h
 (som i notebooken); `nothing` lader solveren vælge effekt og energi frit.
 `ws_factor` kan låse vind + sol til en faktor × årligt forbrug (til sammenligning
 med notebooken); `nothing` = vind + sol optimeres frit.
 """
-function build_model(data, sc; battery_duration_h = nothing, ws_factor = nothing)
+function build_model(data, sc; battery_duration_h = nothing, ws_factor = nothing,
+                     ft_byproducts_to_industry = false)
     c   = COMMON
     T   = data.T
-    D   = data.base_MWh ./ 1e3                 # GW
+    D   = fixed_demand_GW(data; ft_byproducts_to_industry = ft_byproducts_to_industry)   # GW
     p   = data.ws_profile                      # summerer til 1
     GWh = PJ_TO_MWH / 1e3                      # GWh pr. PJ
 
@@ -145,7 +147,24 @@ function build_model(data, sc; battery_duration_h = nothing, ws_factor = nothing
 end
 
 """Løser modellen og samler resultaterne."""
-function solve_model!(m, data, sc)
+"""
+    fixed_demand_GW(data; ft_byproducts_to_industry = false)
+
+Fast elforbrug pr. time [GW]. Med `ft_byproducts_to_industry = true` (løsning C) bruges
+FT-biprodukterne (de 40 % af FT-væskerne, som ikke er kerosen: benzin og lette produkter,
+33,3 PJ/år) i industrien som råvare/brændsel. De dækker så en del af industriens 180 PJ,
+og industriens elforbrug falder tilsvarende (konstant hver time). Leveret energi er stadig 730 PJ.
+"""
+function fixed_demand_GW(data; ft_byproducts_to_industry = false)
+    D = data.base_MWh ./ 1e3
+    if ft_byproducts_to_industry
+        FT_other_PJ = DEMAND_PJ.aviation / COMMON.jet_share_FT - DEMAND_PJ.aviation
+        D = D .- FT_other_PJ * PJ_TO_MWH / 1e3 / data.T
+    end
+    return D
+end
+
+function solve_model!(m, data, sc; ft_byproducts_to_industry = false)
     optimize!(m)
     is_solved_and_feasible(m) || error("Ingen optimal løsning: $(termination_status(m))")
 
@@ -192,7 +211,7 @@ function solve_model!(m, data, sc)
     hourly = DataFrame(
         HourUTC = data.time,
         wind_solar_GW = WS .* data.ws_profile,
-        fixed_demand_GW = data.base_MWh ./ 1e3,
+        fixed_demand_GW = fixed_demand_GW(data; ft_byproducts_to_industry = ft_byproducts_to_industry),
         electrolyser_GW = ely,
         battery_charge_GW = v(m[:ch]),
         battery_discharge_GW = v(m[:dis]),
